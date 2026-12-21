@@ -146,6 +146,66 @@ enum Permission {
     }
 }
 
+// MARK: - 알림: 맥 경고음·음성 + 휴대폰 푸시(ntfy)
+// 덮개가 닫혀 있으면 화면 알림은 볼 수 없어서 소리와 휴대폰으로 알린다.
+
+enum Alerts {
+    static let ntfyServer = "https://ntfy.sh"
+
+    /// 한국어 음성(있으면 Yuna, 없으면 처음 찾은 ko_KR 음성)
+    static let koreanVoice: String? = {
+        let lines = runOutput("/usr/bin/say", ["-v", "?"]).split(separator: "\n").map(String.init)
+        let ko = lines.filter { $0.contains("ko_KR") }
+        if let yuna = ko.first(where: { $0.hasPrefix("Yuna") }) { return voiceName(yuna) }
+        return ko.first.map(voiceName)
+    }()
+
+    private static func voiceName(_ line: String) -> String {
+        // "Eddy (한국어(한국))      ko_KR    # ..." → "Eddy (한국어(한국))"
+        let beforeLocale = line.components(separatedBy: "ko_KR").first ?? line
+        return beforeLocale.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// 경고음 후 음성으로 읽는다 (백그라운드)
+    static func speak(_ text: String) {
+        NSSound(named: "Sosumi")?.play()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.8) {
+            var args = [String]()
+            if let v = koreanVoice { args += ["-v", v] }
+            runCommand("/usr/bin/say", args + [text])
+        }
+    }
+
+    /// 무작위 주제 이름 (남이 짐작할 수 없게)
+    static func randomTopic() -> String {
+        let chars = Array("abcdefghijkmnpqrstuvwxyz23456789")
+        return "lidawake-" + String((0..<16).map { _ in chars.randomElement()! })
+    }
+
+    static func validTopic(_ t: String) -> Bool {
+        t.range(of: "^[A-Za-z0-9_-]{8,64}$", options: .regularExpression) != nil
+    }
+
+    /// ntfy로 휴대폰에 보낸다. done은 성공 여부와 함께 메인에서 불린다(최대 8초)
+    static func push(topic: String, title: String, message: String, priority: Int = 4,
+                     done: (@MainActor @Sendable (Bool) -> Void)? = nil) {
+        guard validTopic(topic), let url = URL(string: ntfyServer) else {
+            if let done { DispatchQueue.main.async { MainActor.assumeIsolated { done(false) } } }
+            return
+        }
+        var req = URLRequest(url: url, timeoutInterval: 8)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let body: [String: Any] = ["topic": topic, "title": title, "message": message,
+                                   "priority": priority, "tags": ["sunny"]]
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        URLSession.shared.dataTask(with: req) { _, resp, err in
+            let ok = err == nil && ((resp as? HTTPURLResponse)?.statusCode ?? 0) == 200
+            if let done { DispatchQueue.main.async { MainActor.assumeIsolated { done(ok) } } }
+        }.resume()
+    }
+}
+
 // MARK: - 자동 켜기 대상 (앱·명령줄 도구·다운로드)
 
 struct Trigger: Codable, Equatable {
@@ -458,6 +518,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         get { flag("autoMode", true) }
         set { defaults.set(newValue, forKey: "autoMode") }
     }
+    private var warnEnabled: Bool {
+        get { flag("warnEnabled", true) }
+        set { defaults.set(newValue, forKey: "warnEnabled") }
+    }
+    private var soundEnabled: Bool {
+        get { flag("soundEnabled", true) }
+        set { defaults.set(newValue, forKey: "soundEnabled") }
+    }
+    /// ntfy 주제 이름. 이 맥의 설정에만 저장된다
+    private var ntfyTopic: String {
+        get { defaults.string(forKey: "ntfyTopic") ?? "" }
+        set { defaults.set(newValue, forKey: "ntfyTopic") }
+    }
+    /// 미리 알림을 이미 보냈는가 (조건이 풀리면 다시 보낼 수 있게 초기화)
+    private var warnedBattery = false
+    private var warnedHeat = false
+    private var warnLevel: Int { batteryLimit + 5 }
+
     private var placement: Placement {
         get { Placement(rawValue: defaults.string(forKey: "placement") ?? "") ?? .right }
         set { defaults.set(newValue.rawValue, forKey: "placement") }
@@ -605,10 +683,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let f = DateFormatter()
             f.dateFormat = "HH:mm"
             lastAutoOff = "\(reason) (\(f.string(from: Date())))"
-            // 덮개를 닫은 채 자동으로 꺼졌으면(외부 모니터 없을 때) 바로 잠재운다
-            if Power.isLidClosed() && !Power.hasExternalDisplay() { Power.sleepNow() }
+            let sleepAfter = Power.isLidClosed() && !Power.hasExternalDisplay()
+            // 배터리·발열로 꺼지면 알린다. 덮개를 닫은 채면 알림이 나간 뒤(최대 8초) 잠재운다
+            if warnEnabled && (reason.hasPrefix("배터리") || reason == "발열") {
+                let msg = "\(reason) 때문에 깨어있기를 껐습니다." + (sleepAfter ? " 덮개가 닫혀 있어 맥을 잠재웁니다." : "")
+                notify(title: "깨어있기 꺼짐", message: msg, speech: "\(reason) 때문에 깨어있기를 껐습니다", priority: 5) {
+                    if sleepAfter { Power.sleepNow() }
+                }
+            } else if sleepAfter {
+                Power.sleepNow()
+            }
         }
         updateIcon()
+    }
+
+    /// 경고음·음성과 휴대폰 푸시. after는 푸시가 끝난 뒤(또는 푸시를 안 쓰면 바로) 불린다
+    private func notify(title: String, message: String, speech: String, priority: Int = 4,
+                        after: (@MainActor () -> Void)? = nil) {
+        if soundEnabled { Alerts.speak(speech) }
+        let topic = ntfyTopic
+        guard Alerts.validTopic(topic) else { after?(); return }
+        // 음성이 끝날 시간을 조금 둔 뒤 잠재운다
+        Alerts.push(topic: topic, title: title, message: message, priority: priority) { _ in
+            if let after { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { MainActor.assumeIsolated { after() } } }
+        }
+    }
+
+    /// 꺼지기 전 미리 알림 (배터리 25%, 발열 '따뜻함')
+    private func checkWarnings() {
+        guard active, warnEnabled else { return }
+        if let b = Power.battery(), batteryGuard {
+            if b.onAC || b.percent > warnLevel { warnedBattery = false }
+            else if !warnedBattery && b.percent >= batteryLimit {
+                warnedBattery = true
+                notify(title: "깨어있기: 배터리 \(b.percent)%",
+                       message: "배터리가 \(batteryLimit)% 아래로 내려가면 깨어있기가 꺼지고, 덮개가 닫혀 있으면 맥이 잠듭니다. 충전기를 연결하면 계속 켜져 있습니다.",
+                       speech: "배터리 \(b.percent)퍼센트. 곧 깨어있기가 꺼집니다")
+            }
+        }
+        if heatGuard {
+            let s = ProcessInfo.processInfo.thermalState
+            if s == .nominal { warnedHeat = false }
+            else if s == .fair && !warnedHeat {
+                warnedHeat = true
+                notify(title: "깨어있기: 맥이 따뜻해지는 중",
+                       message: "더 뜨거워지면 깨어있기가 꺼지고, 덮개가 닫혀 있으면 맥이 잠듭니다. 가방 속이라면 꺼내 두세요.",
+                       speech: "맥이 따뜻해지고 있습니다. 더 뜨거워지면 깨어있기가 꺼집니다")
+            }
+        }
     }
 
     private func powerSourceChanged() {
@@ -622,6 +744,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let end = endDate, Date() >= end { deactivate(reason: "시간 종료"); return }
             if batteryGuard && Power.batteryLow() { deactivate(reason: "배터리 \(batteryLimit)% 미만"); return }
             if heatGuard && Power.isHot() { deactivate(reason: "발열"); return }
+            checkWarnings()
         }
         evaluateAuto()
         updateIcon()
@@ -888,6 +1011,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item("배터리 \(batteryLimit)% 미만이면 자동으로 끄기", #selector(toggleBattery), on: batteryGuard))
         menu.addItem(item("맥이 뜨거워지면 자동으로 끄기", #selector(toggleHeat), on: heatGuard))
         menu.addItem(item("메뉴 막대에 남은 시간 표시", #selector(toggleShowTime), on: showTime))
+
+        // 알림
+        let alertItem = NSMenuItem(title: "알림", action: nil, keyEquivalent: "")
+        let alertMenu = NSMenu()
+        alertMenu.addItem(item("꺼지기 전에 알리기 (배터리 \(warnLevel)%·발열)", #selector(toggleWarn), on: warnEnabled))
+        alertMenu.addItem(item("맥에서 경고음·음성", #selector(toggleSound), on: soundEnabled))
+        alertMenu.addItem(.separator())
+        alertMenu.addItem(item(Alerts.validTopic(ntfyTopic) ? "휴대폰 알림(ntfy): 설정됨 — 바꾸기…" : "휴대폰 알림(ntfy) 설정…",
+                               #selector(setupNtfy)))
+        alertMenu.addItem(item("시험 알림 보내기", #selector(testAlert)))
+        alertItem.submenu = alertMenu
+        menu.addItem(alertItem)
         menu.addItem(.separator())
 
         // 자동 켜기
@@ -961,6 +1096,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggleBattery() { batteryGuard.toggle() }
     @objc private func toggleHeat() { heatGuard.toggle() }
+
+    @objc private func toggleWarn() { warnEnabled.toggle() }
+    @objc private func toggleSound() { soundEnabled.toggle() }
+
+    @objc private func setupNtfy() {
+        NSApp.activate(ignoringOtherApps: true)
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+        field.stringValue = Alerts.validTopic(ntfyTopic) ? ntfyTopic : Alerts.randomTopic()
+        field.isEditable = true
+        let a = NSAlert()
+        a.messageText = "휴대폰 알림(ntfy) 설정"
+        a.informativeText = """
+        1. 휴대폰에 ntfy 앱을 설치합니다(무료).
+        2. 앱에서 + 를 눌러 아래 주제 이름을 그대로 구독합니다.
+        3. 저장한 뒤 '시험 알림 보내기'로 확인합니다.
+
+        주제 이름을 아는 사람은 누구나 이 알림을 볼 수 있으니 무작위 이름을 그대로 쓰세요.
+        알림 문구는 ntfy.sh 서버를 거쳐 전달됩니다. 비우고 저장하면 휴대폰 알림을 끕니다.
+        """
+        a.accessoryView = field
+        a.addButton(withTitle: "저장하고 복사")
+        a.addButton(withTitle: "취소")
+        a.addButton(withTitle: "새 무작위 이름")
+        while true {
+            let r = a.runModal()
+            if r == .alertThirdButtonReturn { field.stringValue = Alerts.randomTopic(); continue }
+            guard r == .alertFirstButtonReturn else { return }
+            let t = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if t.isEmpty { ntfyTopic = ""; return }
+            guard Alerts.validTopic(t) else {
+                alert("주제 이름을 확인해 주세요", "영문·숫자·-·_ 로 8~64자여야 합니다.")
+                continue
+            }
+            ntfyTopic = t
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(t, forType: .string)
+            return
+        }
+    }
+
+    @objc private func testAlert() {
+        let hasTopic = Alerts.validTopic(ntfyTopic)
+        if soundEnabled { Alerts.speak("깨어있기 시험 알림입니다") }
+        guard hasTopic else {
+            if !soundEnabled { alert("알림 방법이 꺼져 있습니다", "경고음을 켜거나 휴대폰 알림(ntfy)을 설정해 주세요.") }
+            return
+        }
+        Alerts.push(topic: ntfyTopic, title: "깨어있기 시험 알림",
+                    message: "이 알림이 보이면 휴대폰 알림이 잘 설정된 것입니다.", priority: 3) { [weak self] ok in
+            if !ok { self?.alert("휴대폰 알림을 보내지 못했습니다", "인터넷 연결과 주제 이름을 확인해 주세요.") }
+        }
+    }
 
     @objc private func toggleShowTime() {
         showTime.toggle()
