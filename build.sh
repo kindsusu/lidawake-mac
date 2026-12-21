@@ -18,8 +18,11 @@ cp Info.plist "$BUILD/Contents/Info.plist"
 
 codesign --force --sign - "$BUILD"
 
-# 실행 중이면 끄고 교체
-pkill -x LidAwake 2>/dev/null && sleep 1 || true
+# 실행 중이면 끄고 교체 (SIGTERM → 앱이 잠자기 설정을 되돌리고 종료. 3초 안에 안 끝나면 강제 종료)
+if pkill -x LidAwake 2>/dev/null; then
+  for _ in 1 2 3 4 5 6; do pgrep -x LidAwake >/dev/null || break; sleep 0.5; done
+  pkill -9 -x LidAwake 2>/dev/null || true
+fi
 rm -rf "$DEST"
 cp -R "$BUILD" "$DEST"
 echo "installed: $DEST"
