@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="1024" height="1024">
+<defs>
+ <linearGradient id="back" x2=".22" y2="1"><stop stop-color="#3f5993"/><stop offset=".5" stop-color="#202e5c"/><stop offset="1" stop-color="#101730"/></linearGradient>
+ <radialGradient id="glow" cx=".5" cy=".62" r=".58"><stop stop-color="#ffae45" stop-opacity=".52"/><stop offset=".56" stop-color="#e96932" stop-opacity=".1"/><stop offset="1" stop-color="#0d1740" stop-opacity="0"/></radialGradient>
+ <linearGradient id="sun" x2="0" y2="1"><stop stop-color="#fff49d"/><stop offset=".5" stop-color="#ffd354"/><stop offset="1" stop-color="#ff963c"/></linearGradient>
+ <linearGradient id="case" x2="0" y2="1"><stop stop-color="#fff"/><stop offset=".35" stop-color="#e3ebff"/><stop offset="1" stop-color="#8598c0"/></linearGradient>
+ <linearGradient id="rim" x2=".15" y2="1"><stop stop-color="#ffffff" stop-opacity=".48"/><stop offset=".5" stop-color="#baccff" stop-opacity=".12"/><stop offset="1" stop-color="#00051d" stop-opacity=".54"/></linearGradient>
+ <path id="tile" d="M64 1c27 0 40 0 50 8.5C126.4 20 127 32 127 64s-.6 44-13 54.5C104 127 91 127 64 127s-40 0-50-8.5C1.6 108 1 96 1 64S1.6 20 14 9.5C24 1 37 1 64 1Z"/>
+</defs>
+<use href="#tile" fill="url(#back)"/><use href="#tile" fill="url(#glow)" stroke="url(#rim)" stroke-width="1.6"/>
+<path d="M64 25v8M33 37l6 6M95 37l-6 6M20 65h9M108 65h-9" stroke="#ffcf58" stroke-width="6.6" stroke-linecap="round" fill="none"/>
+<path d="M39.4 67.5a24.6 24.6 0 0 1 49.2 0q0 2-2.1 2H41.5q-2.1 0-2.1-2Z" fill="url(#sun)"/>
+<path d="M18 84h92v2q-3 10-16 10H34q-13 0-16-10z" fill="#070f2c" opacity=".52"/>
+<rect x="20" y="76" width="88" height="5" rx="2.5" fill="#fefbff"/>
+<path d="M18 84h32q1.4 3.6 5 3.6h18q3.6 0 5-3.6h32q-1 9-14 9H32q-13 0-14-9Z" fill="url(#case)"/>
+</svg>

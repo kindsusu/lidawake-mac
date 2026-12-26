@@ -1,32 +1,26 @@
-// 앱 아이콘(AppIcon.icns) 생성: 남색 둥근 사각형 + 해 기호
+// 저장소 루트에서 swift make_icon.swift build/Sunrise.iconset
 import Cocoa
 
-let out = CommandLine.arguments[1] // .iconset 폴더
-try? FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
-
-func render(_ px: Int) -> Data {
-    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px, bitsPerSample: 8,
-                               samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                               colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
-    NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-    let s = CGFloat(px)
-    let inset = s * 0.1
-    let rect = NSRect(x: inset, y: inset, width: s - inset * 2, height: s - inset * 2)
-    let path = NSBezierPath(roundedRect: rect, xRadius: rect.width * 0.22, yRadius: rect.width * 0.22)
-    NSGradient(starting: NSColor(red: 0.13, green: 0.20, blue: 0.42, alpha: 1),
-               ending: NSColor(red: 0.07, green: 0.10, blue: 0.24, alpha: 1))!.draw(in: path, angle: -90)
-    let cfg = NSImage.SymbolConfiguration(pointSize: s * 0.42, weight: .semibold)
-        .applying(.init(paletteColors: [NSColor(red: 1.0, green: 0.78, blue: 0.28, alpha: 1)]))
-    if let sym = NSImage(systemSymbolName: "sun.max.fill", accessibilityDescription: nil)?.withSymbolConfiguration(cfg) {
-        let sz = sym.size
-        sym.draw(in: NSRect(x: (s - sz.width) / 2, y: (s - sz.height) / 2, width: sz.width, height: sz.height))
-    }
-    NSGraphicsContext.restoreGraphicsState()
-    return rep.representation(using: .png, properties: [:])!
+guard CommandLine.arguments.count == 2,
+      let artwork = NSImage(contentsOfFile: "docs/sunrise.svg") else {
+    fatalError("docs/sunrise.svg와 출력할 .iconset 경로를 확인하세요.")
 }
-
-for base in [16, 32, 128, 256, 512] {
-    try! render(base).write(to: URL(fileURLWithPath: "\(out)/icon_\(base)x\(base).png"))
-    try! render(base * 2).write(to: URL(fileURLWithPath: "\(out)/icon_\(base)x\(base)@2x.png"))
+let output = URL(fileURLWithPath: CommandLine.arguments[1])
+guard output.pathExtension == "iconset" else { fatalError(".iconset 폴더가 필요합니다.") }
+try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+for base in [16,32,128,256,512] {
+    for scale in [1,2] {
+        let n = base * scale
+        let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: n, pixelsHigh: n,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+        NSGraphicsContext.current?.imageInterpolation = .high
+        let size = (CGFloat(n)*0.81).rounded(), offset = ((CGFloat(n)-size)/2).rounded(.down)
+        artwork.draw(in: NSRect(x: offset, y: offset, width: size, height: size))
+        NSGraphicsContext.restoreGraphicsState()
+        let name = "icon_\(base)x\(base)" + (scale == 2 ? "@2x" : "") + ".png"
+        try bitmap.representation(using: .png, properties: [:])!.write(to: output.appendingPathComponent(name))
+    }
 }
